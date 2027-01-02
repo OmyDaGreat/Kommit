@@ -43,6 +43,11 @@ kotlin {
                 implementation(libs.okio)
             }
         }
+        commonTest {
+            dependencies {
+                implementation(kotlin("test"))
+            }
+        }
     }
 
     jvmToolchain(27)

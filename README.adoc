@@ -67,6 +67,8 @@ working with GPG signing:
 === Commit Management
 * `kommit`/`kommit commit`: Generate a conventional commit message using the config file. Types (with their descriptions) and scopes are picked from a list: type to filter, up/down to move, enter to select. When custom scopes are allowed, typing a name that isn't in the list offers it as a custom scope
 ** `-t`/`--type TYPE` and `-s`/`--scope SCOPE` skip the matching prompt, e.g. `kommit -t feat -s cli` (use `-s ""` for no scope). Both are checked against the config before anything is staged
+** `-m`/`--message TEXT`, `-b`/`--body TEXT`, `-B`/`--breaking`, `--breaking-description TEXT` and `-i`/`--issues 123,456` skip their prompts too. Each is checked against the config: for example `--body` is refused when `allowBody` is `false`
+** `-y`/`--yes` runs without any prompts (see <<Non-Interactive Mode>>), `--dry-run` only validates and prints the message, and `--no-push` skips `autoPush` for this commit
 * `kommit create`: Interactively create a `.kommit.yaml`, choosing commit types, scopes (suggested from your git history), and options. Use `--defaults` to skip the prompts and `--config PATH` to write elsewhere
 
 === GPG Management
@@ -75,6 +77,27 @@ working with GPG signing:
 ** `kommit gpg reset`: Reset the GPG agent to fix signing issues
 
 TIP: Run `kommit --help` to see all available commands and options.
+
+=== Non-Interactive Mode
+
+For scripts, CI and coding agents, `--yes` builds the whole commit from flags, without the terminal UI, and commits it:
+
+[source,sh]
+----
+git add src/Button.kt
+kommit commit --type feat --scope ui --message "add button component" \
+  --body "A reusable button in three sizes." --issues 123 --yes
+----
+
+* `--type` and `--message` are required. Leaving out `--scope` means no scope, which is only accepted if `allowEmptyScopes` is on
+* Every flag is checked against `.kommit.yaml` (known type, allowed scope, `allowBody`, `allowBreakingChanges`, `allowIssues`) before anything is staged. Problems are printed and Kommit exits with code `2`
+* Only already staged changes are committed. With `stageMode: auto`, everything is staged first if nothing is; `review` behaves like `none`, because there is no file picker
+* `autoPush` is respected unless `--no-push` is given. A failed commit or push exits with code `1`
+* `--dry-run` works the same way but only prints the message, so you can check it before committing
+
+=== Agent Skill
+
+link:skills/kommit/SKILL.md[`skills/kommit/SKILL.md`] teaches coding agents (Claude Code and other tools that read Agent Skills) to follow a repository's `.kommit.yaml` when they commit, using `kommit commit --yes` when it is available and plain `git commit` otherwise. To use it in a project that uses Kommit, copy the `skills/kommit` folder to `.claude/skills/kommit` in that repository (or to `~/.claude/skills/kommit` for all your projects).
 
 == Configuration
 

@@ -8,6 +8,12 @@ import com.varabyte.kotter.foundation.text.yellow
 import com.varabyte.kotter.runtime.MainRenderScope
 import com.varabyte.kotter.runtime.Session
 import xyz.malefic.cli.cmd.BaseCommand
+import xyz.malefic.cli.cmd.commit.CommitRules.buildMessage
+import xyz.malefic.cli.cmd.commit.CommitRules.flagErrors
+import xyz.malefic.cli.cmd.commit.CommitRules.partsFromFlags
+import xyz.malefic.cli.cmd.commit.CommitRules.parseIssues
+import xyz.malefic.cli.cmd.commit.CommitRules.scopeError
+import xyz.malefic.cli.cmd.commit.CommitRules.scopesFor
 import xyz.malefic.cli.cmd.commit.Git.commit
 import xyz.malefic.cli.cmd.commit.Git.getChangedFiles
 import xyz.malefic.cli.cmd.commit.Git.getStagedFiles
@@ -27,12 +33,25 @@ import xyz.malefic.cli.cmd.util.readMultilineInput
 import xyz.malefic.cli.cmd.util.readSelect
 
 class CommitCommand : BaseCommand() {
+    override fun wantsHelp(args: Array<String>) = CommitFlags.parse(args).first.help
+
+    override fun runWithoutSession(args: Array<String>): Int? {
+        val (flags, errors) = CommitFlags.parse(args)
+        if (flags.help || !flags.nonInteractive) return null
+        if (errors.isNotEmpty()) {
+            errors.forEach(::println)
+            return EXIT_USAGE
+        }
+        return commitNonInteractive(flags)
+    }
+
     override fun Session.run(args: Array<String>) {
-        generateCommit(
-            extractConfigPath(args),
-            typeArg = extractOption(args, "-t", "--type"),
-            scopeArg = extractOption(args, "-s", "--scope"),
-        )
+        val (flags, errors) = CommitFlags.parse(args)
+        if (errors.isNotEmpty()) {
+            section { red { errors.forEach { textLine(it) } } }.run()
+            return
+        }
+        generateCommit(flags)
     }
 
     override fun MainRenderScope.showHelp() {
@@ -41,19 +60,83 @@ class CommitCommand : BaseCommand() {
         textLine("Usage: kommit commit [options]")
         textLine()
         textLine("Options:")
-        textLine("  -c, --config PATH   Path to the configuration file (default: .kommit.yaml)")
-        textLine("  -t, --type TYPE     Commit type, skipping the type picker")
-        textLine("  -s, --scope SCOPE   Commit scope, skipping the scope picker (\"\" for no scope)")
-        textLine("  -h, --help          Show this help message")
+        textLine("  -c, --config PATH                Path to the configuration file (default: .kommit.yaml)")
+        textLine("  -t, --type TYPE                  Commit type, skipping the type picker")
+        textLine("  -s, --scope SCOPE                Commit scope, skipping the scope picker (\"\" for no scope)")
+        textLine("  -m, --message TEXT               Short description, skipping its prompt")
+        textLine("  -b, --body TEXT                  Longer description, skipping its prompt (needs allowBody)")
+        textLine("  -B, --breaking                   Mark as a breaking change (needs allowBreakingChanges)")
+        textLine("      --breaking-description TEXT  Breaking change footer text; implies --breaking")
+        textLine("  -i, --issues LIST                Issue numbers like 123,456 (needs allowIssues)")
+        textLine("  -y, --yes                        Don't prompt: build the message from flags only and commit")
+        textLine("      --dry-run                    Don't prompt: validate the flags and print the message only")
+        textLine("      --no-push                    Don't push after committing, even if autoPush is on")
+        textLine("  -h, --help                       Show this help message")
+        textLine()
+        textLine("With --yes or --dry-run, --type and --message are required and every flag is checked against the")
+        textLine("config; nothing is asked and the exit code is non-zero on failure. Only already staged changes are")
+        textLine("committed unless stageMode is 'auto'.")
         textLine()
         textLine("If no configuration exists, run 'kommit create' to set up a .kommit.yaml")
     }
 
-    private fun Session.generateCommit(
-        configPath: String,
-        typeArg: String?,
-        scopeArg: String?,
-    ) {
+    /**
+     * Commit using flags only, printing plain text instead of using the terminal UI. Returns the exit code.
+     */
+    private fun commitNonInteractive(flags: CommitFlags): Int {
+        val config =
+            try {
+                Parsing.parseConfig(flags.config)
+            } catch (e: Exception) {
+                println(e.message ?: "Could not read configuration file '${flags.config}'.")
+                return EXIT_FAILURE
+            }
+        if (config.types.isEmpty()) {
+            println("No commit types defined in configuration.")
+            return EXIT_FAILURE
+        }
+        val errors = config.flagErrors(flags)
+        if (errors.isNotEmpty()) {
+            errors.forEach(::println)
+            return EXIT_USAGE
+        }
+        val message = config.buildMessage(partsFromFlags(flags))
+        if (flags.dryRun) {
+            println(message)
+            return 0
+        }
+
+        val options = config.options
+        if (getStagedFiles().isEmpty()) {
+            if (options.stageMode != StageMode.AUTO) {
+                println("Nothing is staged. Stage the changes to commit with 'git add' first.")
+                return EXIT_FAILURE
+            }
+            println("No staged changes. Auto-staging all changes (configured)...")
+            val staged = stageAll()
+            if (!staged.success) {
+                println("Failed to stage changes automatically.\n${staged.message}".trim())
+                return EXIT_FAILURE
+            }
+        }
+
+        if (!commit(message).success) {
+            println("Failed to create commit.")
+            return EXIT_FAILURE
+        }
+        println("Commit created successfully!")
+        if (options.autoPush && !flags.noPush) {
+            println("Pushing changes (autoPush enabled)...")
+            if (!push().success) {
+                println("Push failed.")
+                return EXIT_FAILURE
+            }
+            println("Push successful.")
+        }
+        return 0
+    }
+
+    private fun Session.generateCommit(flags: CommitFlags) {
         var error by liveVarOf(false)
 
         section {
@@ -64,7 +147,7 @@ class CommitCommand : BaseCommand() {
         var configLoaded = false
         section {
             if (!configLoaded) {
-                yellow { textLine("Loading configuration from '$configPath'...") }
+                yellow { textLine("Loading configuration from '${flags.config}'...") }
             } else if (config.types.isEmpty()) {
                 red { textLine("No commit types defined in configuration.") }
                 error = true
@@ -72,59 +155,30 @@ class CommitCommand : BaseCommand() {
                 green { textLine("Commit types loaded.") }
             }
         }.run {
-            config = Parsing.parseConfig(configPath)
+            config = Parsing.parseConfig(flags.config)
             configLoaded = true
         }
         if (error) return
 
         val options = config.options
-        val typeNames = config.types.map { it.type }
-        fun scopesFor(type: String) = (config.scopes["all"].orEmpty() + config.scopes[type].orEmpty()).distinct()
-
-        fun scopeError(
-            type: String,
-            scope: String,
-        ): String? {
-            val available = scopesFor(type)
-            val valid =
-                scope in available ||
-                    (options.allowCustomScopes && scope.isNotBlank()) ||
-                    (options.allowEmptyScopes && scope.isBlank())
-            if (valid) return null
-            val allowed = available + if (options.allowEmptyScopes) listOf("\"\" (none)") else emptyList()
-            return "Invalid scope '$scope' for type '$type'. Available: ${allowed.joinToString(", ").ifEmpty { "none" }}"
-        }
 
         // Check flags before staging anything, so a typo doesn't leave the index changed.
-        val flagError =
-            when {
-                typeArg != null && typeArg !in typeNames -> {
-                    "Unknown type '$typeArg'. Available: ${typeNames.joinToString(", ")}"
-                }
-
-                typeArg != null && scopeArg != null -> {
-                    scopeError(typeArg, scopeArg.trim())
-                }
-
-                else -> {
-                    null
-                }
-            }
-        if (flagError != null) {
-            section { red { textLine(flagError) } }.run()
+        val flagErrors = config.flagErrors(flags)
+        if (flagErrors.isNotEmpty()) {
+            section { red { flagErrors.forEach { textLine(it) } } }.run()
             return
         }
 
         if (!checkStaging(options.stageMode)) return
 
         val selectedType =
-            typeArg?.also { section { textLine("\nType: $it") }.run() }
+            flags.type?.also { section { textLine("\nType: $it") }.run() }
                 ?: readSelect(
                     "\nSelect the type of change:",
                     config.types.map { SelectOption(it.type, description = it.description) },
                 )
 
-        val availableScopes = scopesFor(selectedType)
+        val availableScopes = config.scopesFor(selectedType)
         if (availableScopes.isEmpty() && !options.allowCustomScopes && !options.allowEmptyScopes) {
             section {
                 red { textLine("No scopes available for the selected type, and custom/empty scopes are disabled. Please fix the config.") }
@@ -132,14 +186,13 @@ class CommitCommand : BaseCommand() {
             return
         }
         val scope =
-            if (scopeArg != null) {
-                val trimmed = scopeArg.trim()
-                scopeError(selectedType, trimmed)?.let { message ->
+            if (flags.scope != null) {
+                config.scopeError(selectedType, flags.scope)?.let { message ->
                     section { red { textLine(message) } }.run()
                     return
                 }
-                section { textLine("\nScope: ${trimmed.ifEmpty { "(none)" }}") }.run()
-                trimmed
+                section { textLine("\nScope: ${flags.scope.ifEmpty { "(none)" }}") }.run()
+                flags.scope
             } else if (availableScopes.isEmpty() && !options.allowCustomScopes) {
                 "" // Only an empty scope is allowed, so there's nothing to ask.
             } else {
@@ -151,23 +204,24 @@ class CommitCommand : BaseCommand() {
             }
 
         val description =
-            readInputRetry(
-                "\nEnter a short description:",
-                { it.isNotEmpty() },
-                "Description cannot be empty. Please enter a valid description.",
-            ).trim()
+            flags.message?.also { section { textLine("\nDescription: $it") }.run() }
+                ?: readInputRetry(
+                    "\nEnter a short description:",
+                    { it.isNotBlank() },
+                    "Description cannot be empty. Please enter a valid description.",
+                ).trim()
 
-        var body: String? = null
-        if (options.allowBody) {
+        var body: String? = flags.body?.takeIf { it.isNotBlank() }
+        if (options.allowBody && flags.body == null) {
             val bodyRaw = readMultilineInput("\nEnter a longer description (press Enter on an empty line to finish — leave blank to skip):")
             if (bodyRaw.isNotBlank()) {
                 body = bodyRaw
             }
         }
 
-        var isBreakingChange = false
-        var breakingChangeDetails: String? = null
-        if (options.allowBreakingChanges) {
+        var isBreakingChange = flags.breakingGiven
+        var breakingChangeDetails: String? = flags.breakingDescription?.takeIf { it.isNotEmpty() }
+        if (options.allowBreakingChanges && !flags.breakingGiven) {
             val resp = readInputOptions("\nIs this a breaking change? (y/N):", "y", "n", "yes", "no").trim().lowercase()
             if (resp.lowercase() in listOf("y", "yes")) {
                 isBreakingChange = true
@@ -178,43 +232,24 @@ class CommitCommand : BaseCommand() {
             }
         }
 
-        var issuesLine: String? = null
-        if (options.allowIssues) {
+        var issues = flags.issues?.let { parseIssues(it) }.orEmpty()
+        if (options.allowIssues && flags.issues == null) {
             val issuesRaw = readInput("\nReference issues? (comma-separated like 123,456 — leave blank to skip):").trim()
-            if (issuesRaw.isNotEmpty()) {
-                val cleaned = issuesRaw.split(",").map { it.trim().trimStart('#') }.filter { it.matches(Regex("\\d+")) }
-                if (cleaned.isNotEmpty()) {
-                    issuesLine = cleaned.joinToString(", ") { "#$it" }
-                }
-            }
+            issues = issuesRaw.split(",").map { it.trim().trimStart('#') }.filter { it.matches(Regex("\\d+")) }
         }
 
         val commitMessage =
-            buildString {
-                append(selectedType)
-                if (scope.isNotEmpty()) {
-                    append("($scope)")
-                }
-                if (isBreakingChange) {
-                    append("!")
-                }
-                if (description.isNotBlank()) {
-                    append(": $description")
-                }
-                if (!body.isNullOrBlank()) {
-                    append("\n\n$body")
-                }
-                if (breakingChangeDetails != null || issuesLine != null) {
-                    append("\n\n")
-                }
-                if (breakingChangeDetails != null) {
-                    append("${options.changesPrefix} ${breakingChangeDetails.trim()}")
-                }
-                if (issuesLine != null) {
-                    if (breakingChangeDetails != null) append("\n")
-                    append("${options.issuePrefix} $issuesLine")
-                }
-            }
+            config.buildMessage(
+                CommitParts(
+                    type = selectedType,
+                    scope = scope,
+                    description = description,
+                    body = body,
+                    breaking = isBreakingChange,
+                    breakingDetails = breakingChangeDetails,
+                    issues = issues,
+                ),
+            )
 
         section {
             textLine("\nGenerated commit message:")
@@ -232,7 +267,7 @@ class CommitCommand : BaseCommand() {
                     return@afterSession
                 }
                 println("Commit created successfully!")
-                if (options.autoPush) {
+                if (options.autoPush && !flags.noPush) {
                     println("Pushing changes (autoPush enabled)...")
                     println(if (push().success) "Push successful." else "Push failed.")
                 }
@@ -316,3 +351,9 @@ class CommitCommand : BaseCommand() {
         return false
     }
 }
+
+/** Exit code for a failed commit, push or config load. */
+private const val EXIT_FAILURE = 1
+
+/** Exit code for bad flags, or flags the config doesn't allow. */
+private const val EXIT_USAGE = 2

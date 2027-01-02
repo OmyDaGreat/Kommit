@@ -26,6 +26,17 @@ abstract class BaseCommand {
     }
 
     /**
+     * Run the command without a Kotter session, for runs that must not touch the terminal (scripts, CI, agents).
+     * Returns the process exit code, or null if the command needs the interactive session for these [args].
+     */
+    open fun runWithoutSession(args: Array<String>): Int? = null
+
+    /**
+     * Whether [args] ask for this command's help.
+     */
+    open fun wantsHelp(args: Array<String>) = args.contains("-h") || args.contains("--help") || args.contains("help")
+
+    /**
      * Queue work that needs the real terminal (e.g. commands that may prompt via
      * [xyz.malefic.cli.cmd.util.runInteractive]). Kotter keeps reading the keyboard for the whole session,
      * so this runs only once the session has ended.
@@ -45,7 +56,7 @@ abstract class BaseCommand {
     fun Session.helpChecker(args: Array<String>): Boolean {
         var help = false
         section {
-            if (args.contains("-h") || args.contains("--help") || args.contains("help")) {
+            if (wantsHelp(args)) {
                 showHelp()
                 help = true
             }

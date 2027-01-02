@@ -254,7 +254,7 @@ class CommitCommand : BaseCommand() {
             textLine("\nGenerated commit message:")
             textLine(commitMessage)
         }.run()
-        if (readConfirm("\nDo you want to commit with this message?", default = false)) {
+        if (readConfirm("\nDo you want to commit with this message?", default = true)) {
             if (options.stageMode == StageMode.REVIEW && !reviewStaging()) {
                 section { yellow { textLine("Commit aborted.") } }.run()
                 return

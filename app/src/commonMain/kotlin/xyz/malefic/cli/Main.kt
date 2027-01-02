@@ -7,6 +7,7 @@ import com.varabyte.kotter.runtime.Session
 import xyz.malefic.cli.cmd.commit.CommitCommand
 import xyz.malefic.cli.cmd.create.CreateCommand
 import xyz.malefic.cli.cmd.gpg.GpgCommand
+import kotlin.system.exitProcess
 
 /**
  * The entry point of the application.
@@ -35,6 +36,12 @@ fun main(args: Array<String>) {
             "gpg" -> GpgCommand()
             else -> null
         }
+
+    // Non-interactive runs (e.g. `kommit commit --yes ...`) skip Kotter entirely, so they work without a terminal.
+    command?.runWithoutSession(commandArgs)?.let { code ->
+        if (code != 0) exitProcess(code)
+        return
+    }
 
     session {
         when {

@@ -26,7 +26,7 @@ import xyz.malefic.cli.cmd.commit.Parsing.StageMode
 import xyz.malefic.cli.cmd.util.Check
 import xyz.malefic.cli.cmd.util.SelectOption
 import xyz.malefic.cli.cmd.util.readInput
-import xyz.malefic.cli.cmd.util.readInputOptions
+import xyz.malefic.cli.cmd.util.readConfirm
 import xyz.malefic.cli.cmd.util.readInputRetry
 import xyz.malefic.cli.cmd.util.readChecklist
 import xyz.malefic.cli.cmd.util.readMultilineInput
@@ -222,8 +222,7 @@ class CommitCommand : BaseCommand() {
         var isBreakingChange = flags.breakingGiven
         var breakingChangeDetails: String? = flags.breakingDescription?.takeIf { it.isNotEmpty() }
         if (options.allowBreakingChanges && !flags.breakingGiven) {
-            val resp = readInputOptions("\nIs this a breaking change? (y/N):", "y", "n", "yes", "no").trim().lowercase()
-            if (resp.lowercase() in listOf("y", "yes")) {
+            if (readConfirm("\nIs this a breaking change?", default = false)) {
                 isBreakingChange = true
                 val bc = readInput("Describe the breaking change (leave blank to skip):").trim()
                 if (bc.isNotEmpty()) {
@@ -255,8 +254,7 @@ class CommitCommand : BaseCommand() {
             textLine("\nGenerated commit message:")
             textLine(commitMessage)
         }.run()
-        val response = readInputOptions("\nDo you want to commit with this message? (y/N):", "y", "n", "yes", "no").lowercase()
-        if (response.lowercase() in listOf("y", "yes")) {
+        if (readConfirm("\nDo you want to commit with this message?", default = false)) {
             if (options.stageMode == StageMode.REVIEW && !reviewStaging()) {
                 section { yellow { textLine("Commit aborted.") } }.run()
                 return

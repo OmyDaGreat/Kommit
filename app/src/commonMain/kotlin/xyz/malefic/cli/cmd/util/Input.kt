@@ -84,17 +84,6 @@ fun Session.readMultilineInput(prompt: String): String {
     return lines.joinToString("\n")
 }
 
-fun Session.readInputOptions(
-    prompt: String,
-    vararg completions: String,
-    retryPrompt: String = "Invalid input, please choose from the available options: ${completions.joinToString(", ")}.",
-) = readInputRetry(
-    prompt,
-    { it in completions },
-    retryPrompt,
-    *completions,
-)
-
 /**
  * Ask a yes/no question, returning [default] when the user just presses enter.
  */
